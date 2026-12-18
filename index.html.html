@@ -1,0 +1,2027 @@
+<!DOCTYPE html>
+<html lang="en"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Roblox Crosshair Studio</title>
+<style>
+  :root {
+    --bg: #070b14;
+    --bg-elev: #0f1626;
+    --card: #121b2e;
+    --border: rgba(148, 163, 184, 0.16);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #00e5ff;
+    --accent-2: #7c3aed;
+    --accent-soft: rgba(0, 229, 255, 0.14);
+    --success: #10b981;
+    --danger: #ef4444;
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    --radius: 14px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+  }
+
+  [data-theme="cyber-purple"] {
+    --bg: #0b0614;
+    --bg-elev: #150c26;
+    --card: #1b1030;
+    --accent: #d946ef;
+    --accent-2: #8b5cf6;
+    --accent-soft: rgba(217, 70, 239, 0.16);
+  }
+
+  [data-theme="emerald-fps"] {
+    --bg: #06120e;
+    --bg-elev: #0c1f19;
+    --card: #102921;
+    --accent: #10b981;
+    --accent-2: #34d399;
+    --accent-soft: rgba(16, 185, 129, 0.16);
+  }
+
+  [data-theme="light"] {
+    --bg: #f1f5f9;
+    --bg-elev: #ffffff;
+    --card: #ffffff;
+    --border: rgba(15, 23, 42, 0.12);
+    --text: #0f172a;
+    --muted: #475569;
+    --accent: #0284c7;
+    --accent-2: #2563eb;
+    --accent-soft: rgba(2, 132, 199, 0.12);
+    --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+  }
+
+  /* Header */
+  header {
+    position: sticky; top: 0; z-index: 40;
+    background: var(--bg-elev);
+    border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(10px);
+  }
+  .header-inner {
+    max-width: 1320px; margin: 0 auto;
+    padding: 12px 16px;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  .logo-box {
+    width: 40px; height: 40px; border-radius: 12px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    display: grid; place-items: center; color: #041018;
+    box-shadow: 0 0 20px var(--accent-soft);
+    flex-shrink: 0;
+  }
+  .brand h1 {
+    margin: 0; font-size: 1.05rem; letter-spacing: 0.4px; font-weight: 800;
+    white-space: nowrap;
+  }
+  .brand h1 span { color: var(--accent); }
+  .brand p {
+    margin: 2px 0 0; font-size: 0.72rem; color: var(--muted);
+    letter-spacing: 0.6px; text-transform: uppercase;
+  }
+  .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .saved-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 7px 11px; border-radius: 999px;
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    color: var(--success);
+    font-size: 0.75rem; font-weight: 700;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+  }
+  .saved-badge.pulse {
+    transform: scale(1.06);
+    box-shadow: 0 0 14px rgba(16, 185, 129, 0.45);
+  }
+
+  /* Buttons */
+  button, .btn {
+    font-family: inherit; font-size: 0.82rem; font-weight: 600;
+    border-radius: 10px; border: 1px solid var(--border);
+    background: var(--card); color: var(--text);
+    padding: 8px 12px; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: background 0.15s, border-color 0.15s, transform 0.1s;
+    text-decoration: none;
+  }
+  button:hover, .btn:hover { border-color: var(--accent); }
+  button:active, .btn:active { transform: scale(0.97); }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    color: #031018; border-color: transparent; font-weight: 700;
+  }
+  .btn-primary:hover { filter: brightness(1.08); border-color: transparent; }
+  .btn-success {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.4);
+    color: var(--success);
+  }
+  .btn-accent {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .btn-danger {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.4);
+    color: var(--danger);
+  }
+
+  /* Main layout */
+  main {
+    max-width: 1320px; margin: 0 auto;
+    padding: 18px 16px 40px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 18px;
+  }
+  @media (max-width: 960px) {
+    main { grid-template-columns: 1fr; }
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+    box-shadow: var(--shadow);
+  }
+  .card-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 12px; flex-wrap: wrap;
+  }
+  .card-title h2 {
+    margin: 0; font-size: 0.9rem; text-transform: uppercase;
+    letter-spacing: 0.8px; color: var(--text);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .dot-live {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--success); box-shadow: 0 0 10px var(--success);
+  }
+
+  /* Preview Canvas */
+  .canvas-wrap {
+    position: relative; width: 100%; aspect-ratio: 16 / 10;
+    border-radius: 12px; overflow: hidden;
+    border: 1px solid var(--border);
+    background: #0b1220;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  .fps-pill {
+    position: absolute; top: 10px; left: 10px;
+    padding: 4px 8px; border-radius: 8px;
+    background: rgba(0, 0, 0, 0.65); color: #34d399;
+    font-size: 0.72rem; font-weight: 700; font-family: monospace;
+    border: 1px solid rgba(52, 211, 153, 0.35);
+    display: none; pointer-events: none;
+  }
+  .bg-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .bg-btn { padding: 5px 10px; font-size: 0.75rem; }
+  .bg-btn.active {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent);
+  }
+
+  /* Presets */
+  .presets-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(115px, 1fr));
+    gap: 8px; margin-top: 12px;
+  }
+  .preset-btn {
+    padding: 9px 10px; font-size: 0.78rem; flex-direction: column; gap: 4px;
+    background: var(--bg-elev);
+  }
+  .preset-btn small { color: var(--muted); font-size: 0.68rem; font-weight: 500; }
+
+  /* Export row */
+  .export-row {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+    gap: 8px; margin-top: 14px;
+  }
+
+  /* Controls */
+  .controls-stack { display: flex; flex-direction: column; gap: 13px; }
+  .control-group {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px;
+  }
+  .control-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; margin-bottom: 6px; font-size: 0.82rem;
+  }
+  .control-row:last-child { margin-bottom: 0; }
+  .control-label { color: var(--text); font-weight: 600; }
+  .control-val { color: var(--accent); font-family: monospace; font-weight: 700; font-size: 0.8rem; }
+
+  input[type="range"] {
+    width: 100%; accent-color: var(--accent); cursor: pointer;
+    height: 6px; margin: 4px 0 8px;
+  }
+  input[type="text"], input[type="search"], select {
+    background: var(--card); color: var(--text);
+    border: 1px solid var(--border); border-radius: 9px;
+    padding: 7px 10px; font-size: 0.82rem; font-family: inherit;
+    outline: none;
+  }
+  input[type="text"]:focus, input[type="search"]:focus, select:focus {
+    border-color: var(--accent);
+  }
+  input[type="color"] {
+    width: 40px; height: 32px; padding: 0; border: 1px solid var(--border);
+    border-radius: 8px; background: transparent; cursor: pointer;
+  }
+
+  .swatches { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .swatch {
+    width: 24px; height: 24px; border-radius: 7px; padding: 0;
+    border: 2px solid rgba(255,255,255,0.2);
+  }
+
+  /* Toggle switch */
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 0; font-size: 0.82rem;
+  }
+  .toggle-row input[type="checkbox"] {
+    width: 38px; height: 20px; appearance: none;
+    background: rgba(148,163,184,0.28); border-radius: 999px;
+    position: relative; cursor: pointer; transition: background 0.2s;
+    flex-shrink: 0;
+  }
+  .toggle-row input[type="checkbox"]::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 16px; height: 16px; border-radius: 50%; background: #fff;
+    transition: transform 0.2s;
+  }
+  .toggle-row input[type="checkbox"]:checked { background: var(--accent); }
+  .toggle-row input[type="checkbox"]:checked::after { transform: translateX(18px); }
+
+  /* Modals */
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 100;
+    background: rgba(2, 6, 23, 0.72);
+    backdrop-filter: blur(6px);
+    display: none; align-items: center; justify-content: center;
+    padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 100%; max-width: 620px; max-height: 88vh; overflow-y: auto;
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 16px; padding: 20px; box-shadow: 0 24px 60px rgba(0,0,0,0.55);
+  }
+  .modal-header {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border);
+  }
+  .modal-header h3 { margin: 0; font-size: 1.05rem; }
+  .section-label {
+    font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.8px;
+    color: var(--muted); font-weight: 700; margin: 14px 0 8px;
+  }
+  .theme-grid {
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+  }
+  .theme-btn.active {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent);
+  }
+  .lang-list {
+    max-height: 210px; overflow-y: auto;
+    border: 1px solid var(--border); border-radius: 10px;
+    background: var(--bg-elev); padding: 6px; margin-top: 8px;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 5px;
+  }
+  .lang-item {
+    justify-content: flex-start; font-size: 0.78rem; padding: 6px 8px;
+    background: transparent; border-color: transparent;
+  }
+  .lang-item.active {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent);
+  }
+
+  /* Toast */
+  .toast {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(20px);
+    background: var(--bg-elev); color: var(--text);
+    border: 1px solid var(--accent); border-radius: 999px;
+    padding: 9px 16px; font-size: 0.82rem; font-weight: 600;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+    opacity: 0; pointer-events: none; z-index: 200;
+    transition: opacity 0.25s, transform 0.25s;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  .guide-step {
+    background: var(--bg-elev); border: 1px solid var(--border);
+    border-radius: 10px; padding: 11px 13px; margin-bottom: 10px;
+    font-size: 0.84rem; line-height: 1.5;
+  }
+  .guide-step strong { color: var(--accent); }
+  footer {
+    text-align: center; color: var(--muted); font-size: 0.76rem;
+    padding: 12px 16px 28px;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-inner">
+    <div class="brand">
+      <div class="logo-box" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+          <circle cx="12" cy="12" r="7"></circle>
+          <line x1="12" y1="2" x2="12" y2="6"></line>
+          <line x1="12" y1="18" x2="12" y2="22"></line>
+          <line x1="2" y1="12" x2="6" y2="12"></line>
+          <line x1="18" y1="12" x2="22" y2="12"></line>
+        </svg>
+      </div>
+      <div>
+        <h1>ROBLOX <span>CROSSHAIR</span> STUDIO</h1>
+        <p data-i18n="headerSubtitle">Pro crosshairs only for Roblox • Rivals • Arsenal</p>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <span id="savedBadge" class="saved-badge" title="Auto-saved locally">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        <span data-i18n="savedLabel">Saved</span>
+      </span>
+
+      <button id="downloadAppBtn" class="btn-success">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+        <span data-i18n="downloadApp">Download App</span>
+      </button>
+
+      <button id="openSettingsBtn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+        <span data-i18n="settingsBtn">Settings</span>
+      </button>
+
+      <button id="openGuideBtn" class="btn-accent">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
+        <span data-i18n="guideBtn">Roblox Guide</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <!-- Left Column: Live Preview + Presets + Export -->
+  <section class="card">
+    <div class="card-title">
+      <h2><span class="dot-live"></span> <span data-i18n="livePreview">Live Preview</span></h2>
+      <div class="bg-tabs">
+        <button class="bg-btn active" data-bg="rivals" data-i18n="bgRivals">Rivals Arena</button>
+        <button class="bg-btn" data-bg="baseplate" data-i18n="bgBaseplate">Sunny Baseplate</button>
+        <button class="bg-btn" data-bg="dark" data-i18n="bgDark">Dark Mode</button>
+      </div>
+    </div>
+
+    <div class="canvas-wrap">
+      <canvas id="previewCanvas" width="867" height="541"></canvas>
+      <div id="fpsPill" class="fps-pill" style="display: none;">60 FPS</div>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:12px;">
+      <label class="toggle-row" style="gap:10px;padding:0;cursor:pointer;">
+        <span data-i18n="movingTarget">Moving Target</span>
+        <input type="checkbox" id="movingTargetToggle" checked="">
+      </label>
+      <div style="display:flex;align-items:center;gap:8px;font-size:0.8rem;">
+        <span style="color:var(--muted)" data-i18n="exportSize">PNG Size:</span>
+        <select id="exportSizeQuick">
+          <option value="128">128 × 128</option>
+          <option value="256">256 × 256</option>
+          <option value="512">512 × 512</option>
+          <option value="1024">1024 × 1024</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="section-label" data-i18n="presetGallery">Preset Gallery</div>
+    <div id="presetsGrid" class="presets-grid"><button class="preset-btn"><span>Pro Dot</span><small>Clean headshot</small></button><button class="preset-btn"><span>Neon Cross</span><small>Rivals meta</small></button><button class="preset-btn"><span>Sniper X</span><small>High contrast</small></button><button class="preset-btn"><span>Hollow Circle</span><small>Shotgun / SMG</small></button><button class="preset-btn"><span>Rivals Mini</span><small>Ultra compact</small></button></div>
+
+    <div class="export-row">
+      <button id="applyRobloxBtn" class="btn-primary">
+        <span data-i18n="applyRoblox">Apply to Roblox</span>
+      </button>
+      <button id="exportPngBtn">
+        <span data-i18n="exportPng">Download PNG</span>
+      </button>
+      <button id="copySvgBtn">
+        <span data-i18n="copySvg">Copy SVG</span>
+      </button>
+      <button id="copyCssBtn">
+        <span data-i18n="copyCss">Copy CSS</span>
+      </button>
+      <button id="resetBtn" class="btn-danger">
+        <span data-i18n="resetBtn">Reset</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- Right Column: Customization Controls -->
+  <section class="card">
+    <div class="card-title">
+      <h2 data-i18n="customizeTitle">Customize Crosshair</h2>
+    </div>
+
+    <div class="controls-stack">
+      <!-- Style & Color -->
+      <div class="control-group">
+        <div class="control-row">
+          <span class="control-label" data-i18n="styleLabel">Shape Style</span>
+          <select id="styleSelect">
+            <option value="cross">Cross (+)</option>
+            <option value="x">Sniper X (×)</option>
+            <option value="circle">Hollow Circle (○)</option>
+            <option value="dot">Dot Only (•)</option>
+          </select>
+        </div>
+        <div class="control-row" style="margin-top:8px;">
+          <span class="control-label" data-i18n="colorLabel">Color</span>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <input type="color" id="colorPicker" value="#00e5ff">
+            <input type="text" id="colorHex" value="#00E5FF" maxlength="7" style="width:86px;font-family:monospace;">
+          </div>
+        </div>
+        <div class="swatches">
+          <button class="swatch" data-color="#00e5ff" style="background:#00e5ff" title="Cyan"></button>
+          <button class="swatch" data-color="#00ff9d" style="background:#00ff9d" title="Neon Green"></button>
+          <button class="swatch" data-color="#ff2e63" style="background:#ff2e63" title="Red"></button>
+          <button class="swatch" data-color="#ffd93d" style="background:#ffd93d" title="Yellow"></button>
+          <button class="swatch" data-color="#d946ef" style="background:#d946ef" title="Magenta"></button>
+          <button class="swatch" data-color="#ffffff" style="background:#ffffff" title="White"></button>
+        </div>
+      </div>
+
+      <!-- Geometry -->
+      <div class="control-group">
+        <div class="control-row"><span class="control-label" data-i18n="lengthLabel">Length / Radius</span><span id="lengthVal" class="control-val">14 px</span></div>
+        <input type="range" id="lengthSlider" min="4" max="42" value="14">
+
+        <div class="control-row"><span class="control-label" data-i18n="thicknessLabel">Thickness</span><span id="thicknessVal" class="control-val">3 px</span></div>
+        <input type="range" id="thicknessSlider" min="1" max="12" value="3">
+
+        <div class="control-row"><span class="control-label" data-i18n="gapLabel">Center Gap</span><span id="gapVal" class="control-val">6 px</span></div>
+        <input type="range" id="gapSlider" min="0" max="28" value="6">
+
+        <div class="control-row"><span class="control-label" data-i18n="opacityLabel">Opacity</span><span id="opacityVal" class="control-val">100%</span></div>
+        <input type="range" id="opacitySlider" min="15" max="100" value="100">
+      </div>
+
+      <!-- Effects -->
+      <div class="control-group">
+        <label class="toggle-row">
+          <span class="control-label" data-i18n="neonLabel">Neon Glow</span>
+          <input type="checkbox" id="neonToggle" checked="">
+        </label>
+        <label class="toggle-row">
+          <span class="control-label" data-i18n="outlineLabel">Black Outline</span>
+          <input type="checkbox" id="outlineToggle" checked="">
+        </label>
+        <div class="control-row" style="margin-top:4px;"><span class="control-label" data-i18n="outlineThickLabel">Outline Width</span><span id="outlineThickVal" class="control-val">2 px</span></div>
+        <input type="range" id="outlineThickSlider" min="1" max="6" value="2">
+
+        <label class="toggle-row">
+          <span class="control-label" data-i18n="dotLabel">Center Dot</span>
+          <input type="checkbox" id="dotToggle">
+        </label>
+        <div class="control-row" style="margin-top:4px;"><span class="control-label" data-i18n="dotSizeLabel">Dot Size</span><span id="dotSizeVal" class="control-val">3 px</span></div>
+        <input type="range" id="dotSizeSlider" min="1" max="10" value="3">
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer data-i18n="footerText">Roblox Crosshair Studio • Zero-dependency offline HTML app • Auto-saved locally in your browser</footer>
+
+<!-- Settings Modal -->
+<div id="settingsModal" class="modal-backdrop">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 data-i18n="settingsTitle">Settings</h3>
+      <button id="closeSettingsBtn">✕</button>
+    </div>
+
+    <div class="section-label" data-i18n="themeSection">UI Theme</div>
+    <div class="theme-grid">
+      <button class="theme-btn active" data-theme="dark-neon">Dark Neon</button>
+      <button class="theme-btn" data-theme="cyber-purple">Cyber Purple</button>
+      <button class="theme-btn" data-theme="emerald-fps">Emerald FPS</button>
+      <button class="theme-btn" data-theme="light">Light Mode</button>
+    </div>
+
+    <div class="section-label" data-i18n="canvasSection">Canvas &amp; Performance</div>
+    <div class="control-group">
+      <label class="toggle-row">
+        <span data-i18n="fpsToggle">Show FPS Counter</span>
+        <input type="checkbox" id="fpsToggle">
+      </label>
+      <label class="toggle-row">
+        <span data-i18n="gridToggle">Show Center Alignment Grid</span>
+        <input type="checkbox" id="gridToggle">
+      </label>
+      <div class="control-row" style="margin-top:6px;">
+        <span data-i18n="speedLabel">Target Speed</span>
+        <span id="speedVal" class="control-val">1.5x</span>
+      </div>
+      <input type="range" id="speedSlider" min="0.5" max="3.5" step="0.1" value="1.5">
+    </div>
+
+    <div class="section-label" data-i18n="langSection">Language (Always resets to English on launch)</div>
+    <input type="search" id="langSearch" placeholder="Search 75+ languages..." style="width:100%;">
+    <div id="langList" class="lang-list"><button class="lang-item active">🇬🇧 English ⚡</button><button class="lang-item">🇷🇴 Română ⚡</button><button class="lang-item">🇪🇸 Español ⚡</button><button class="lang-item">🇫🇷 Français ⚡</button><button class="lang-item">🇩🇪 Deutsch ⚡</button><button class="lang-item">🇮🇹 Italiano</button><button class="lang-item">🇵🇹 Português</button><button class="lang-item">🇧🇷 Português (BR)</button><button class="lang-item">🇷🇺 Русский</button><button class="lang-item">🇺🇦 Українська</button><button class="lang-item">🇵🇱 Polski</button><button class="lang-item">🇹🇷 Türkçe</button><button class="lang-item">🇸🇦 العربية</button><button class="lang-item">🇮🇳 हिन्दी</button><button class="lang-item">🇨🇳 中文 (简体)</button><button class="lang-item">🇹🇼 中文 (繁體)</button><button class="lang-item">🇯🇵 日本語</button><button class="lang-item">🇰🇷 한국어</button><button class="lang-item">🇳🇱 Nederlands</button><button class="lang-item">🇸🇪 Svenska</button><button class="lang-item">🇳🇴 Norsk</button><button class="lang-item">🇩🇰 Dansk</button><button class="lang-item">🇫🇮 Suomi</button><button class="lang-item">🇨🇿 Čeština</button><button class="lang-item">🇸🇰 Slovenčina</button><button class="lang-item">🇭🇺 Magyar</button><button class="lang-item">🇧🇬 Български</button><button class="lang-item">🇷🇸 Српски</button><button class="lang-item">🇭🇷 Hrvatski</button><button class="lang-item">🇸🇮 Slovenščina</button><button class="lang-item">🇬🇷 Ελληνικά</button><button class="lang-item">🇮🇱 עברית</button><button class="lang-item">🇮🇷 فارسی</button><button class="lang-item">🇵🇰 اردو</button><button class="lang-item">🇧🇩 বাংলা</button><button class="lang-item">🇮🇳 தமிழ்</button><button class="lang-item">🇮🇳 తెలుగు</button><button class="lang-item">🇮🇳 मराठी</button><button class="lang-item">🇮🇳 ગુજરાતી</button><button class="lang-item">🇮🇳 ਪੰਜਾਬੀ</button><button class="lang-item">🇻🇳 Tiếng Việt</button><button class="lang-item">🇹🇭 ไทย</button><button class="lang-item">🇮🇩 Bahasa Indonesia</button><button class="lang-item">🇲🇾 Bahasa Melayu</button><button class="lang-item">🇵🇭 Filipino</button><button class="lang-item">🇪🇪 Eesti</button><button class="lang-item">🇱🇻 Latviešu</button><button class="lang-item">🇱🇹 Lietuvių</button><button class="lang-item">🇮🇸 Íslenska</button><button class="lang-item">🇮🇪 Gaeilge</button><button class="lang-item">🏴 Cymraeg</button><button class="lang-item">🇪🇸 Català</button><button class="lang-item">🇪🇸 Euskara</button><button class="lang-item">🇪🇸 Galego</button><button class="lang-item">🇦🇱 Shqip</button><button class="lang-item">🇲🇰 Македонски</button><button class="lang-item">🇧🇦 Bosanski</button><button class="lang-item">🇦🇿 Azərbaycan</button><button class="lang-item">🇬🇪 ქართული</button><button class="lang-item">🇦🇲 Հայերեն</button><button class="lang-item">🇰🇿 Қазақша</button><button class="lang-item">🇺🇿 Oʻzbekcha</button><button class="lang-item">🇲🇳 Монгол</button><button class="lang-item">🇳🇵 नेपाली</button><button class="lang-item">🇱🇰 සිංහල</button><button class="lang-item">🇰🇭 ខ្មែរ</button><button class="lang-item">🇱🇦 ລາວ</button><button class="lang-item">🇲🇲 မြန်မာ</button><button class="lang-item">🇰🇪 Kiswahili</button><button class="lang-item">🇪🇹 አማርኛ</button><button class="lang-item">🇳🇬 Yorùbá</button><button class="lang-item">🇳🇬 Igbo</button><button class="lang-item">🇳🇬 Hausa</button><button class="lang-item">🇿🇦 isiZulu</button><button class="lang-item">🇿🇦 Afrikaans</button><button class="lang-item">🌐 Esperanto</button></div>
+
+    <div class="section-label" data-i18n="backupSection">Backup &amp; Restore (JSON)</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button id="exportJsonBtn" class="btn-accent" data-i18n="exportJson">Export JSON Backup</button>
+      <label class="btn" style="cursor:pointer;">
+        <span data-i18n="importJson">Import JSON Backup</span>
+        <input type="file" id="importJsonInput" accept="application/json" style="display:none;">
+      </label>
+      <button id="resetAllBtn" class="btn-danger" data-i18n="resetAll">Reset All Data</button>
+    </div>
+  </div>
+</div>
+
+<!-- Roblox Guide Modal -->
+<div id="guideModal" class="modal-backdrop">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 data-i18n="guideTitle">How to Use Your Crosshair Only on Roblox</h3>
+      <button id="closeGuideBtn">✕</button>
+    </div>
+
+    <div class="guide-step">
+      <strong>1. Export your crosshair</strong><br>
+      Click <strong>Download PNG</strong> (128×128 or 256×256 works best for crisp scaling). The background is 100% transparent.
+    </div>
+    <div class="guide-step">
+      <strong>2. Method A — Bloxstrap (Free &amp; Roblox-only)</strong><br>
+      Open <em>Bloxstrap Menu → Engine Settings → Custom Mouse Cursor</em> (or replace <code>ArrowCursor.png</code> / <code>ArrowFarCursor.png</code> in Mods). It applies <strong>exclusively</strong> inside Roblox games like <em>Rivals</em>, <em>Arsenal</em>, and <em>Phantom Forces</em>.
+    </div>
+    <div class="guide-step">
+      <strong>3. Method B — Crosshair X / Custom Desktop Overlay</strong><br>
+      In <em>Crosshair X</em>, choose <strong>Import Image</strong>, pick your downloaded PNG, and set the display mode to <strong>Exclusive / Game Window: RobloxPlayerBeta.exe</strong> so it only appears while playing Roblox.
+    </div>
+    <div class="guide-step">
+      <strong>4. Share on Discord or GitHub</strong><br>
+      Click <strong>Download App</strong> in the header to save <code>Roblox_Crosshair_Studio.html</code>. You can drop it directly in Discord or rename it to <code>index.html</code> and upload it to GitHub Pages.
+    </div>
+  </div>
+</div>
+
+<!-- Apply to Roblox Modal -->
+<div id="applyRobloxModal" class="modal-backdrop">
+  <div class="modal">
+    <div class="modal-header">
+      <h3 data-i18n="applyRobloxTitle">Apply Crosshair to Roblox</h3>
+      <button id="closeApplyRobloxBtn">✕</button>
+    </div>
+
+    <div class="guide-step">
+      <strong>1. Cursor file downloaded:</strong> <code>ArrowCursor.png</code><br>
+      Browsers cannot write directly into your PC's Roblox folders for security reasons, so the crosshair has been exported with the exact Bloxstrap cursor filename.
+    </div>
+
+    <div class="guide-step">
+      <strong>2. Bloxstrap Mods folder (Roblox-only)</strong><br>
+      Paste <code>ArrowCursor.png</code> (and optionally a copy named <code>ArrowFarCursor.png</code>) into:
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap;">
+        <input id="bloxstrapPathInput" type="text" readonly="" value="%localappdata%\Bloxstrap\Modifications\content\textures\Cursors\KeyboardMouse" style="flex:1;min-width:220px;font-family:monospace;">
+        <button id="copyBloxstrapPathBtn" class="btn-accent">Copy Path</button>
+      </div>
+    </div>
+
+    <div class="guide-step">
+      <strong>3. Enable in Bloxstrap Menu</strong><br>
+      Open <em>Bloxstrap Menu → Engine Settings</em>, make sure custom mods are enabled, and launch Roblox. Your crosshair will appear <strong>only</strong> inside Roblox.
+    </div>
+
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:12px;">
+      <button id="redownloadCursorBtn" class="btn-success">Download ArrowCursor.png Again</button>
+      <button id="openGuideFromApplyBtn" class="btn-accent">Full Guide</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast">Saved!</div>
+
+<script>
+(() => {
+  const CROSSHAIR_KEY = 'rcs_crosshair_v3';
+  const SETTINGS_KEY = 'rcs_settings_v3';
+
+  const defaultCrosshair = {
+    style: 'cross',
+    color: '#00e5ff',
+    neon: true,
+    outline: true,
+    outlineThick: 2,
+    dot: false,
+    dotSize: 3,
+    length: 14,
+    thickness: 3,
+    gap: 6,
+    opacity: 100,
+    bg: 'rivals',
+    movingTarget: true
+  };
+
+  const defaultSettings = {
+    lang: 'en',
+    theme: 'dark-neon',
+    fpsCounter: false,
+    centerGrid: false,
+    targetSpeed: 1.5,
+    exportSize: 128
+  };
+
+  let state = { ...defaultCrosshair };
+  let settings = { ...defaultSettings };
+
+  // Restore saved crosshair & settings from localStorage
+  try {
+    const sc = localStorage.getItem(CROSSHAIR_KEY);
+    if (sc) state = { ...defaultCrosshair, ...JSON.parse(sc) };
+    const ss = localStorage.getItem(SETTINGS_KEY);
+    if (ss) settings = { ...defaultSettings, ...JSON.parse(ss) };
+  } catch (e) {}
+
+  // Always start in English ('en') on every launch
+  settings.lang = 'en';
+
+  const presets = [
+    { name: 'Pro Dot', desc: 'Clean headshot', config: { style: 'dot', dot: true, dotSize: 4, color: '#00ff9d', neon: true, outline: true, outlineThick: 2, length: 8, thickness: 2, gap: 4 } },
+    { name: 'Neon Cross', desc: 'Rivals meta', config: { style: 'cross', dot: false, color: '#00e5ff', neon: true, outline: true, outlineThick: 2, length: 14, thickness: 3, gap: 6 } },
+    { name: 'Sniper X', desc: 'High contrast', config: { style: 'x', dot: true, dotSize: 3, color: '#ff2e63', neon: true, outline: true, outlineThick: 2, length: 16, thickness: 3, gap: 6 } },
+    { name: 'Hollow Circle', desc: 'Shotgun / SMG', config: { style: 'circle', dot: true, dotSize: 2, color: '#ffd93d', neon: false, outline: true, outlineThick: 2, length: 16, thickness: 3, gap: 0 } },
+    { name: 'Rivals Mini', desc: 'Ultra compact', config: { style: 'cross', dot: false, color: '#ffffff', neon: false, outline: true, outlineThick: 1, length: 7, thickness: 2, gap: 3 } }
+  ];
+
+  // Instant translations for 5 major languages (+ fallback to English)
+  const i18n = {
+    en: {
+      headerSubtitle: 'Pro crosshairs only for Roblox • Rivals • Arsenal',
+      savedLabel: 'Saved', downloadApp: 'Download App', settingsBtn: 'Settings', guideBtn: 'Roblox Guide',
+      livePreview: 'Live Preview', bgRivals: 'Rivals Arena', bgBaseplate: 'Sunny Baseplate', bgDark: 'Dark Mode',
+      movingTarget: 'Moving Target', exportSize: 'PNG Size:', presetGallery: 'Preset Gallery',
+      applyRoblox: 'Apply to Roblox', applyRobloxTitle: 'Apply Crosshair to Roblox',
+      exportPng: 'Download PNG', copySvg: 'Copy SVG', copyCss: 'Copy CSS', resetBtn: 'Reset',
+      customizeTitle: 'Customize Crosshair', styleLabel: 'Shape Style', colorLabel: 'Color',
+      lengthLabel: 'Length / Radius', thicknessLabel: 'Thickness', gapLabel: 'Center Gap', opacityLabel: 'Opacity',
+      neonLabel: 'Neon Glow', outlineLabel: 'Black Outline', outlineThickLabel: 'Outline Width',
+      dotLabel: 'Center Dot', dotSizeLabel: 'Dot Size',
+      settingsTitle: 'Settings', themeSection: 'UI Theme', canvasSection: 'Canvas & Performance',
+      fpsToggle: 'Show FPS Counter', gridToggle: 'Show Center Alignment Grid', speedLabel: 'Target Speed',
+      langSection: 'Language (Always resets to English on launch)',
+      backupSection: 'Backup & Restore (JSON)', exportJson: 'Export JSON Backup', importJson: 'Import JSON Backup', resetAll: 'Reset All Data',
+      guideTitle: 'How to Use Your Crosshair Only on Roblox',
+      footerText: 'Roblox Crosshair Studio • Zero-dependency offline HTML app • Auto-saved locally in your browser'
+    },
+    ro: {
+      headerSubtitle: 'Ținte pro doar pentru Roblox • Rivals • Arsenal',
+      savedLabel: 'Salvat', downloadApp: 'Descarcă Aplicația', settingsBtn: 'Setări', guideBtn: 'Ghid Roblox',
+      livePreview: 'Previzualizare Live', bgRivals: 'Arena Rivals', bgBaseplate: 'Baseplate Însorit', bgDark: 'Mod Întunecat',
+      movingTarget: 'Țintă în Mișcare', exportSize: 'Mărime PNG:', presetGallery: 'Galerie Preseturi',
+      applyRoblox: 'Aplică pe Roblox', applyRobloxTitle: 'Aplică Ținta pe Roblox',
+      exportPng: 'Descarcă PNG', copySvg: 'Copiază SVG', copyCss: 'Copiază CSS', resetBtn: 'Resetează',
+      customizeTitle: 'Personalizează Ținta', styleLabel: 'Stil Formă', colorLabel: 'Culoare',
+      lengthLabel: 'Lungime / Rază', thicknessLabel: 'Grosime', gapLabel: 'Spațiu Central', opacityLabel: 'Opacitate',
+      neonLabel: 'Efect Neon', outlineLabel: 'Contur Negru', outlineThickLabel: 'Grosime Contur',
+      dotLabel: 'Punct Central', dotSizeLabel: 'Mărime Punct',
+      settingsTitle: 'Setări', themeSection: 'Temă Vizuală', canvasSection: 'Canvas & Performanță',
+      fpsToggle: 'Afișează FPS', gridToggle: 'Afișează Grilă Centrală', speedLabel: 'Viteză Țintă',
+      langSection: 'Limbă (Revine mereu la Engleză la pornire)',
+      backupSection: 'Backup & Restaurare (JSON)', exportJson: 'Exportă Backup JSON', importJson: 'Importă Backup JSON', resetAll: 'Resetează Tot',
+      guideTitle: 'Cum folosești ținta DOAR pe Roblox',
+      footerText: 'Roblox Crosshair Studio • Aplicație HTML offline fără dependențe • Salvare automată locală'
+    },
+    es: {
+      headerSubtitle: 'Miras pro solo para Roblox • Rivals • Arsenal',
+      savedLabel: 'Guardado', downloadApp: 'Descargar App', settingsBtn: 'Ajustes', guideBtn: 'Guía Roblox',
+      livePreview: 'Vista Previa', bgRivals: 'Arena Rivals', bgBaseplate: 'Baseplate Soleado', bgDark: 'Modo Oscuro',
+      movingTarget: 'Objetivo Móvil', exportSize: 'Tamaño PNG:', presetGallery: 'Galería de Presets',
+      exportPng: 'Descargar PNG', copySvg: 'Copiar SVG', copyCss: 'Copiar CSS', resetBtn: 'Reiniciar',
+      customizeTitle: 'Personalizar Mira', styleLabel: 'Estilo', colorLabel: 'Color',
+      lengthLabel: 'Longitud / Radio', thicknessLabel: 'Grosor', gapLabel: 'Espacio Central', opacityLabel: 'Opacidad',
+      neonLabel: 'Brillo Neón', outlineLabel: 'Borde Negro', outlineThickLabel: 'Grosor Borde',
+      dotLabel: 'Punto Central', dotSizeLabel: 'Tamaño Punto',
+      settingsTitle: 'Ajustes', themeSection: 'Tema', canvasSection: 'Canvas y Rendimiento',
+      fpsToggle: 'Mostrar FPS', gridToggle: 'Mostrar Cuadrícula', speedLabel: 'Velocidad',
+      langSection: 'Idioma (Siempre vuelve a inglés al abrir)',
+      backupSection: 'Respaldo (JSON)', exportJson: 'Exportar JSON', importJson: 'Importar JSON', resetAll: 'Reiniciar Todo',
+      guideTitle: 'Cómo usar tu mira solo en Roblox',
+      footerText: 'Roblox Crosshair Studio • App HTML sin dependencias • Guardado automático local'
+    },
+    fr: {
+      headerSubtitle: 'Viseurs pro uniquement pour Roblox • Rivals • Arsenal',
+      savedLabel: 'Enregistré', downloadApp: 'Télécharger l’App', settingsBtn: 'Paramètres', guideBtn: 'Guide Roblox',
+      livePreview: 'Aperçu Live', bgRivals: 'Arène Rivals', bgBaseplate: 'Baseplate Ensoleillé', bgDark: 'Mode Sombre',
+      movingTarget: 'Cible Mobile', exportSize: 'Taille PNG :', presetGallery: 'Galerie de Presets',
+      exportPng: 'Télécharger PNG', copySvg: 'Copier SVG', copyCss: 'Copier CSS', resetBtn: 'Réinitialiser',
+      customizeTitle: 'Personnaliser le Viseur', styleLabel: 'Forme', colorLabel: 'Couleur',
+      lengthLabel: 'Longueur / Rayon', thicknessLabel: 'Épaisseur', gapLabel: 'Écart Central', opacityLabel: 'Opacité',
+      neonLabel: 'Lueur Néon', outlineLabel: 'Contour Noir', outlineThickLabel: 'Épaisseur Contour',
+      dotLabel: 'Point Central', dotSizeLabel: 'Taille du Point',
+      settingsTitle: 'Paramètres', themeSection: 'Thème UI', canvasSection: 'Canvas & Performance',
+      fpsToggle: 'Afficher les FPS', gridToggle: 'Afficher la Grille', speedLabel: 'Vitesse Cible',
+      langSection: 'Langue (Revient toujours en anglais au lancement)',
+      backupSection: 'Sauvegarde (JSON)', exportJson: 'Exporter JSON', importJson: 'Importer JSON', resetAll: 'Tout Réinitialiser',
+      guideTitle: 'Utiliser votre viseur uniquement sur Roblox',
+      footerText: 'Roblox Crosshair Studio • App HTML hors-ligne sans dépendances • Sauvegarde auto'
+    },
+    de: {
+      headerSubtitle: 'Pro-Fadenkreuze nur für Roblox • Rivals • Arsenal',
+      savedLabel: 'Gespeichert', downloadApp: 'App Laden', settingsBtn: 'Einstellungen', guideBtn: 'Roblox Guide',
+      livePreview: 'Live-Vorschau', bgRivals: 'Rivals Arena', bgBaseplate: 'Sonnige Baseplate', bgDark: 'Dunkelmodus',
+      movingTarget: 'Bewegliches Ziel', exportSize: 'PNG-Größe:', presetGallery: 'Vorlagen',
+      exportPng: 'PNG Laden', copySvg: 'SVG Kopieren', copyCss: 'CSS Kopieren', resetBtn: 'Zurücksetzen',
+      customizeTitle: 'Fadenkreuz Anpassen', styleLabel: 'Form', colorLabel: 'Farbe',
+      lengthLabel: 'Länge / Radius', thicknessLabel: 'Dicke', gapLabel: 'Abstand', opacityLabel: 'Deckkraft',
+      neonLabel: 'Neon-Leuchten', outlineLabel: 'Schwarzer Rand', outlineThickLabel: 'Randdicke',
+      dotLabel: 'Mittelpunkt', dotSizeLabel: 'Punktgröße',
+      settingsTitle: 'Einstellungen', themeSection: 'Design', canvasSection: 'Canvas & Leistung',
+      fpsToggle: 'FPS Anzeigen', gridToggle: 'Raster Anzeigen', speedLabel: 'Zielgeschwindigkeit',
+      langSection: 'Sprache (Startet immer auf Englisch)',
+      backupSection: 'Backup & Wiederherstellung', exportJson: 'JSON Exportieren', importJson: 'JSON Importieren', resetAll: 'Alles Zurücksetzen',
+      guideTitle: 'Fadenkreuz nur in Roblox nutzen',
+      footerText: 'Roblox Crosshair Studio • Offline-HTML-App ohne Abhängigkeiten • Lokal gespeichert'
+    }
+  };
+
+  // 75+ World Languages
+  const worldLanguages = [
+    ['en','English','🇬🇧',true], ['ro','Română','🇷🇴',true], ['es','Español','🇪🇸',true],
+    ['fr','Français','🇫🇷',true], ['de','Deutsch','🇩🇪',true], ['it','Italiano','🇮🇹',false],
+    ['pt','Português','🇵🇹',false], ['pt-BR','Português (BR)','🇧🇷',false], ['ru','Русский','🇷🇺',false],
+    ['uk','Українська','🇺🇦',false], ['pl','Polski','🇵🇱',false], ['tr','Türkçe','🇹🇷',false],
+    ['ar','العربية','🇸🇦',false], ['hi','हिन्दी','🇮🇳',false], ['zh','中文 (简体)','🇨🇳',false],
+    ['zh-TW','中文 (繁體)','🇹🇼',false], ['ja','日本語','🇯🇵',false], ['ko','한국어','🇰🇷',false],
+    ['nl','Nederlands','🇳🇱',false], ['sv','Svenska','🇸🇪',false], ['no','Norsk','🇳🇴',false],
+    ['da','Dansk','🇩🇰',false], ['fi','Suomi','🇫🇮',false], ['cs','Čeština','🇨🇿',false],
+    ['sk','Slovenčina','🇸🇰',false], ['hu','Magyar','🇭🇺',false], ['bg','Български','🇧🇬',false],
+    ['sr','Српски','🇷🇸',false], ['hr','Hrvatski','🇭🇷',false], ['sl','Slovenščina','🇸🇮',false],
+    ['el','Ελληνικά','🇬🇷',false], ['he','עברית','🇮🇱',false], ['fa','فارسی','🇮🇷',false],
+    ['ur','اردو','🇵🇰',false], ['bn','বাংলা','🇧🇩',false], ['ta','தமிழ்','🇮🇳',false],
+    ['te','తెలుగు','🇮🇳',false], ['mr','मराठी','🇮🇳',false], ['gu','ગુજરાતી','🇮🇳',false],
+    ['pa','ਪੰਜਾਬੀ','🇮🇳',false], ['vi','Tiếng Việt','🇻🇳',false], ['th','ไทย','🇹🇭',false],
+    ['id','Bahasa Indonesia','🇮🇩',false], ['ms','Bahasa Melayu','🇲🇾',false], ['fil','Filipino','🇵🇭',false],
+    ['et','Eesti','🇪🇪',false], ['lv','Latviešu','🇱🇻',false], ['lt','Lietuvių','🇱🇹',false],
+    ['is','Íslenska','🇮🇸',false], ['ga','Gaeilge','🇮🇪',false], ['cy','Cymraeg','🏴',false],
+    ['ca','Català','🇪🇸',false], ['eu','Euskara','🇪🇸',false], ['gl','Galego','🇪🇸',false],
+    ['sq','Shqip','🇦🇱',false], ['mk','Македонски','🇲🇰',false], ['bs','Bosanski','🇧🇦',false],
+    ['az','Azərbaycan','🇦🇿',false], ['ka','ქართული','🇬🇪',false], ['hy','Հայերեն','🇦🇲',false],
+    ['kk','Қазақша','🇰🇿',false], ['uz','Oʻzbekcha','🇺🇿',false], ['mn','Монгол','🇲🇳',false],
+    ['ne','नेपाली','🇳🇵',false], ['si','සිංහල','🇱🇰',false], ['km','ខ្មែរ','🇰🇭',false],
+    ['lo','ລາວ','🇱🇦',false], ['my','မြန်မာ','🇲🇲',false], ['sw','Kiswahili','🇰🇪',false],
+    ['am','አማርኛ','🇪🇹',false], ['yo','Yorùbá','🇳🇬',false], ['ig','Igbo','🇳🇬',false],
+    ['ha','Hausa','🇳🇬',false], ['zu','isiZulu','🇿🇦',false], ['af','Afrikaans','🇿🇦',false],
+    ['eo','Esperanto','🌐',false]
+  ];
+
+  // Helpers
+  const $ = id => document.getElementById(id);
+  let toastTimer = null;
+  function showToast(msg) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 1900);
+  }
+
+  let pulseTimer = null;
+  function pulseSaved() {
+    const b = $('savedBadge');
+    b.classList.add('pulse');
+    clearTimeout(pulseTimer);
+    pulseTimer = setTimeout(() => b.classList.remove('pulse'), 500);
+  }
+
+  function saveCrosshair() {
+    try { localStorage.setItem(CROSSHAIR_KEY, JSON.stringify(state)); pulseSaved(); } catch (e) {}
+  }
+  function saveSettings() {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); pulseSaved(); } catch (e) {}
+  }
+
+  function applyTheme(theme) {
+    settings.theme = theme;
+    if (theme === 'dark-neon') document.documentElement.removeAttribute('data-theme');
+    else document.documentElement.setAttribute('data-theme', theme);
+    document.querySelectorAll('.theme-btn').forEach(b => b.classList.toggle('active', b.dataset.theme === theme));
+  }
+
+  function applyLang(code) {
+    settings.lang = code;
+    const dict = i18n[code] || i18n.en;
+    document.querySelectorAll('[data-i18n]').forEach(el => {
+      const k = el.dataset.i18n;
+      if (dict[k]) el.textContent = dict[k];
+      else if (i18n.en[k]) el.textContent = i18n.en[k];
+    });
+    renderLangList($('langSearch').value);
+  }
+
+  function renderLangList(query = '') {
+    const q = query.trim().toLowerCase();
+    const list = $('langList');
+    list.innerHTML = '';
+    worldLanguages
+      .filter(([code, name]) => name.toLowerCase().includes(q) || code.toLowerCase().includes(q))
+      .forEach(([code, name, flag, native]) => {
+        const btn = document.createElement('button');
+        btn.className = 'lang-item' + (settings.lang === code ? ' active' : '');
+        btn.textContent = `${flag} ${name}${native ? ' ⚡' : ''}`;
+        btn.onclick = () => {
+          applyLang(code);
+          showToast(native ? `Language: ${name}` : `${name} selected (English fallback)`);
+        };
+        list.appendChild(btn);
+      });
+  }
+
+  function renderPresets() {
+    const grid = $('presetsGrid');
+    grid.innerHTML = '';
+    presets.forEach(p => {
+      const btn = document.createElement('button');
+      btn.className = 'preset-btn';
+      btn.innerHTML = `<span>${p.name}</span><small>${p.desc}</small>`;
+      btn.onclick = () => {
+        state = { ...state, ...p.config };
+        syncUI();
+        saveCrosshair();
+        showToast(`Preset "${p.name}" applied`);
+      };
+      grid.appendChild(btn);
+    });
+  }
+
+  function syncUI() {
+    $('styleSelect').value = state.style;
+    $('colorPicker').value = state.color;
+    $('colorHex').value = state.color.toUpperCase();
+    $('lengthSlider').value = state.length; $('lengthVal').textContent = state.length + ' px';
+    $('thicknessSlider').value = state.thickness; $('thicknessVal').textContent = state.thickness + ' px';
+    $('gapSlider').value = state.gap; $('gapVal').textContent = state.gap + ' px';
+    $('opacitySlider').value = state.opacity; $('opacityVal').textContent = state.opacity + '%';
+    $('neonToggle').checked = state.neon;
+    $('outlineToggle').checked = state.outline;
+    $('outlineThickSlider').value = state.outlineThick; $('outlineThickVal').textContent = state.outlineThick + ' px';
+    $('dotToggle').checked = state.dot;
+    $('dotSizeSlider').value = state.dotSize; $('dotSizeVal').textContent = state.dotSize + ' px';
+    $('movingTargetToggle').checked = state.movingTarget;
+
+    $('exportSizeQuick').value = String(settings.exportSize || 128);
+    $('fpsToggle').checked = !!settings.fpsCounter;
+    $('gridToggle').checked = !!settings.centerGrid;
+    $('speedSlider').value = settings.targetSpeed; $('speedVal').textContent = Number(settings.targetSpeed).toFixed(1) + 'x';
+    $('fpsPill').style.display = settings.fpsCounter ? 'block' : 'none';
+
+    document.querySelectorAll('.bg-btn').forEach(b => b.classList.toggle('active', b.dataset.bg === state.bg));
+  }
+
+  // Canvas Rendering
+  const canvas = $('previewCanvas');
+  const ctx = canvas.getContext('2d');
+  let cw = 640, ch = 400;
+  function resizeCanvas() {
+    const r = canvas.parentElement.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cw = Math.max(200, Math.floor(r.width));
+    ch = Math.max(150, Math.floor(r.height));
+    canvas.width = cw * dpr;
+    canvas.height = ch * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resizeCanvas);
+
+  function drawBackground(ctx, w, h, bg) {
+    if (bg === 'baseplate') {
+      const sky = ctx.createLinearGradient(0, 0, 0, h * 0.55);
+      sky.addColorStop(0, '#38bdf8'); sky.addColorStop(1, '#bae6fd');
+      ctx.fillStyle = sky; ctx.fillRect(0, 0, w, h * 0.55);
+      ctx.fillStyle = '#4ade80'; ctx.fillRect(0, h * 0.55, w, h * 0.45);
+      ctx.strokeStyle = 'rgba(22, 101, 52, 0.25)'; ctx.lineWidth = 1;
+      for (let x = 0; x < w; x += 36) { ctx.beginPath(); ctx.moveTo(x, h * 0.55); ctx.lineTo(x, h); ctx.stroke(); }
+      for (let y = h * 0.55; y < h; y += 26) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+    } else if (bg === 'dark') {
+      ctx.fillStyle = '#090d16'; ctx.fillRect(0, 0, w, h);
+    } else {
+      // Rivals Arena
+      const g = ctx.createLinearGradient(0, 0, w, h);
+      g.addColorStop(0, '#0f172a'); g.addColorStop(0.5, '#1e293b'); g.addColorStop(1, '#0c1222');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)'; ctx.lineWidth = 1;
+      for (let x = 0; x < w; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+      for (let y = 0; y < h; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+      ctx.fillStyle = 'rgba(0, 229, 255, 0.08)';
+      ctx.fillRect(0, h * 0.72, w, 4);
+    }
+  }
+
+  function drawCrosshair(targetCtx, cx, cy, cfg, scale = 1) {
+    const len = cfg.length * scale;
+    const thick = Math.max(1, cfg.thickness * scale);
+    const gap = cfg.gap * scale;
+    const ot = cfg.outlineThick * scale;
+    const ds = cfg.dotSize * scale;
+
+    targetCtx.save();
+    targetCtx.globalAlpha = cfg.opacity / 100;
+    targetCtx.translate(cx, cy);
+    targetCtx.lineCap = 'round';
+
+    const drawPass = (isOutline) => {
+      targetCtx.save();
+      if (isOutline) {
+        targetCtx.strokeStyle = '#000000';
+        targetCtx.fillStyle = '#000000';
+        targetCtx.lineWidth = thick + ot * 2;
+        targetCtx.shadowBlur = 0;
+      } else {
+        targetCtx.strokeStyle = cfg.color;
+        targetCtx.fillStyle = cfg.color;
+        targetCtx.lineWidth = thick;
+        if (cfg.neon) {
+          targetCtx.shadowColor = cfg.color;
+          targetCtx.shadowBlur = 12 * scale;
+        }
+      }
+
+      if (cfg.style === 'cross') {
+        targetCtx.beginPath();
+        targetCtx.moveTo(-gap - len, 0); targetCtx.lineTo(-gap, 0);
+        targetCtx.moveTo(gap, 0); targetCtx.lineTo(gap + len, 0);
+        targetCtx.moveTo(0, -gap - len); targetCtx.lineTo(0, -gap);
+        targetCtx.moveTo(0, gap); targetCtx.lineTo(0, gap + len);
+        targetCtx.stroke();
+      } else if (cfg.style === 'x') {
+        targetCtx.rotate(Math.PI / 4);
+        targetCtx.beginPath();
+        targetCtx.moveTo(-gap - len, 0); targetCtx.lineTo(-gap, 0);
+        targetCtx.moveTo(gap, 0); targetCtx.lineTo(gap + len, 0);
+        targetCtx.moveTo(0, -gap - len); targetCtx.lineTo(0, -gap);
+        targetCtx.moveTo(0, gap); targetCtx.lineTo(0, gap + len);
+        targetCtx.stroke();
+        targetCtx.rotate(-Math.PI / 4);
+      } else if (cfg.style === 'circle') {
+        targetCtx.beginPath();
+        targetCtx.arc(0, 0, Math.max(2, len), 0, Math.PI * 2);
+        targetCtx.stroke();
+      }
+
+      if (cfg.dot || cfg.style === 'dot') {
+        const r = Math.max(1, ds + (isOutline ? ot : 0));
+        targetCtx.beginPath();
+        targetCtx.arc(0, 0, r, 0, Math.PI * 2);
+        targetCtx.fill();
+      }
+      targetCtx.restore();
+    };
+
+    if (cfg.outline) drawPass(true);
+    drawPass(false);
+    targetCtx.restore();
+  }
+
+  let t = 0, lastTime = performance.now(), frames = 0, fpsTimer = performance.now();
+  function animate(now = performance.now()) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+
+    if (settings.fpsCounter) {
+      frames++;
+      if (now - fpsTimer >= 500) {
+        $('fpsPill').textContent = Math.round((frames * 1000) / (now - fpsTimer)) + ' FPS';
+        frames = 0; fpsTimer = now;
+      }
+    }
+
+    drawBackground(ctx, cw, ch, state.bg);
+
+    if (settings.centerGrid) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(cw / 2, 0); ctx.lineTo(cw / 2, ch); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, ch / 2); ctx.lineTo(cw, ch / 2); ctx.stroke();
+      ctx.restore();
+    }
+
+    if (state.movingTarget) {
+      t += dt * Number(settings.targetSpeed || 1.5);
+      const tx = cw / 2 + Math.sin(t) * (cw * 0.28);
+      const ty = ch / 2 + Math.sin(t * 1.4) * (ch * 0.14);
+      ctx.save();
+      ctx.beginPath(); ctx.arc(tx, ty, 22, 0, Math.PI * 2); ctx.fillStyle = '#ef4444'; ctx.fill();
+      ctx.beginPath(); ctx.arc(tx, ty, 14, 0, Math.PI * 2); ctx.fillStyle = '#ffffff'; ctx.fill();
+      ctx.beginPath(); ctx.arc(tx, ty, 6, 0, Math.PI * 2); ctx.fillStyle = '#ef4444'; ctx.fill();
+      ctx.restore();
+    }
+
+    drawCrosshair(ctx, cw / 2, ch / 2, state, 1);
+    requestAnimationFrame(animate);
+  }
+
+  // Export SVG builder
+  function buildSVG(size = 128) {
+    const cx = size / 2, cy = size / 2;
+    const scale = size / 128;
+    const len = state.length * scale, thick = state.thickness * scale, gap = state.gap * scale;
+    const ot = state.outlineThick * scale, ds = state.dotSize * scale;
+    const op = (state.opacity / 100).toFixed(2);
+    let inner = '';
+    const shapes = (stroke, width, fillDot) => {
+      let s = '';
+      if (state.style === 'cross' || state.style === 'x') {
+        const rot = state.style === 'x' ? ` transform="rotate(45 ${cx} ${cy})"` : '';
+        s += `<g${rot} stroke="${stroke}" stroke-width="${width}" stroke-linecap="round">`;
+        s += `<line x1="${cx - gap - len}" y1="${cy}" x2="${cx - gap}" y2="${cy}"/>`;
+        s += `<line x1="${cx + gap}" y1="${cy}" x2="${cx + gap + len}" y2="${cy}"/>`;
+        s += `<line x1="${cx}" y1="${cy - gap - len}" x2="${cx}" y2="${cy - gap}"/>`;
+        s += `<line x1="${cx}" y1="${cy + gap}" x2="${cx}" y2="${cy + gap + len}"/></g>`;
+      } else if (state.style === 'circle') {
+        s += `<circle cx="${cx}" cy="${cy}" r="${len}" fill="none" stroke="${stroke}" stroke-width="${width}"/>`;
+      }
+      if (state.dot || state.style === 'dot') {
+        s += `<circle cx="${cx}" cy="${cy}" r="${ds + fillDot}" fill="${stroke}"/>`;
+      }
+      return s;
+    };
+    if (state.outline) inner += shapes('#000000', thick + ot * 2, ot);
+    inner += shapes(state.color, thick, 0);
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" opacity="${op}">${inner}</svg>`;
+  }
+
+  function copyText(text, label) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); showToast(`${label} copied!`); }
+    catch (e) { showToast('Copy failed'); }
+    document.body.removeChild(ta);
+  }
+
+  // Controls Binding
+  $('styleSelect').addEventListener('change', e => { state.style = e.target.value; saveCrosshair(); });
+  $('colorPicker').addEventListener('input', e => { state.color = e.target.value; $('colorHex').value = e.target.value.toUpperCase(); saveCrosshair(); });
+  $('colorHex').addEventListener('input', e => {
+    if (/^#[0-9a-fA-F]{6}$/.test(e.target.value)) { state.color = e.target.value; $('colorPicker').value = e.target.value; saveCrosshair(); }
+  });
+  document.querySelectorAll('.swatch').forEach(s => s.addEventListener('click', () => { state.color = s.dataset.color; syncUI(); saveCrosshair(); }));
+
+  const bindRange = (id, key, valId, suffix) => {
+    $(id).addEventListener('input', e => {
+      state[key] = Number(e.target.value);
+      $(valId).textContent = state[key] + suffix;
+      saveCrosshair();
+    });
+  };
+  bindRange('lengthSlider', 'length', 'lengthVal', ' px');
+  bindRange('thicknessSlider', 'thickness', 'thicknessVal', ' px');
+  bindRange('gapSlider', 'gap', 'gapVal', ' px');
+  bindRange('opacitySlider', 'opacity', 'opacityVal', '%');
+  bindRange('outlineThickSlider', 'outlineThick', 'outlineThickVal', ' px');
+  bindRange('dotSizeSlider', 'dotSize', 'dotSizeVal', ' px');
+
+  $('neonToggle').addEventListener('change', e => { state.neon = e.target.checked; saveCrosshair(); });
+  $('outlineToggle').addEventListener('change', e => { state.outline = e.target.checked; saveCrosshair(); });
+  $('dotToggle').addEventListener('change', e => { state.dot = e.target.checked; saveCrosshair(); });
+  $('movingTargetToggle').addEventListener('change', e => { state.movingTarget = e.target.checked; saveCrosshair(); });
+  $('exportSizeQuick').addEventListener('change', e => { settings.exportSize = Number(e.target.value) || 128; saveSettings(); });
+
+  document.querySelectorAll('.bg-btn').forEach(b => b.addEventListener('click', () => {
+    state.bg = b.dataset.bg; syncUI(); saveCrosshair();
+  }));
+
+  // Actions
+  function downloadCrosshairPng(filenamePrefix = 'roblox-crosshair') {
+    const size = Number(settings.exportSize) || 128;
+    const off = document.createElement('canvas');
+    off.width = size; off.height = size;
+    drawCrosshair(off.getContext('2d'), size / 2, size / 2, state, size / 128);
+    const a = document.createElement('a');
+    a.download = filenamePrefix === 'ArrowCursor' ? 'ArrowCursor.png' : `${filenamePrefix}-${size}px.png`;
+    a.href = off.toDataURL('image/png');
+    a.click();
+    return size;
+  }
+
+  $('applyRobloxBtn').addEventListener('click', () => {
+    const size = downloadCrosshairPng('ArrowCursor');
+    $('applyRobloxModal').classList.add('open');
+    showToast(`ArrowCursor.png (${size}×${size}) ready for Roblox!`);
+  });
+  $('redownloadCursorBtn').addEventListener('click', () => {
+    const size = downloadCrosshairPng('ArrowCursor');
+    showToast(`Downloaded ArrowCursor.png (${size}×${size})`);
+  });
+  $('copyBloxstrapPathBtn').addEventListener('click', () => {
+    copyText($('bloxstrapPathInput').value, 'Bloxstrap path');
+  });
+  $('openGuideFromApplyBtn').addEventListener('click', () => {
+    $('applyRobloxModal').classList.remove('open');
+    $('guideModal').classList.add('open');
+  });
+
+  $('exportPngBtn').addEventListener('click', () => {
+    const size = downloadCrosshairPng('roblox-crosshair');
+    showToast(`Downloaded PNG (${size}×${size})`);
+  });
+
+  $('copySvgBtn').addEventListener('click', () => copyText(buildSVG(128), 'SVG'));
+  $('copyCssBtn').addEventListener('click', () => {
+    const svg = encodeURIComponent(buildSVG(64));
+    copyText(`cursor: url("data:image/svg+xml,${svg}") 32 32, crosshair;`, 'CSS');
+  });
+
+  $('resetBtn').addEventListener('click', () => {
+    state = { ...defaultCrosshair };
+    syncUI(); saveCrosshair(); showToast('Crosshair reset');
+  });
+
+  // Download App (standalone offline HTML)
+  $('downloadAppBtn').addEventListener('click', () => {
+    const html = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'Roblox_Crosshair_Studio.html';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Downloaded Roblox_Crosshair_Studio.html');
+  });
+
+  // Modals
+  $('openSettingsBtn').addEventListener('click', () => $('settingsModal').classList.add('open'));
+  $('closeSettingsBtn').addEventListener('click', () => $('settingsModal').classList.remove('open'));
+  $('openGuideBtn').addEventListener('click', () => $('guideModal').classList.add('open'));
+  $('closeGuideBtn').addEventListener('click', () => $('guideModal').classList.remove('open'));
+  $('closeApplyRobloxBtn').addEventListener('click', () => $('applyRobloxModal').classList.remove('open'));
+  document.querySelectorAll('.modal-backdrop').forEach(m => m.addEventListener('click', e => {
+    if (e.target === m) m.classList.remove('open');
+  }));
+
+  document.querySelectorAll('.theme-btn').forEach(b => b.addEventListener('click', () => {
+    applyTheme(b.dataset.theme); saveSettings();
+  }));
+  $('fpsToggle').addEventListener('change', e => {
+    settings.fpsCounter = e.target.checked;
+    $('fpsPill').style.display = settings.fpsCounter ? 'block' : 'none';
+    saveSettings();
+  });
+  $('gridToggle').addEventListener('change', e => { settings.centerGrid = e.target.checked; saveSettings(); });
+  $('speedSlider').addEventListener('input', e => {
+    settings.targetSpeed = Number(e.target.value);
+    $('speedVal').textContent = settings.targetSpeed.toFixed(1) + 'x';
+    saveSettings();
+  });
+  $('langSearch').addEventListener('input', e => renderLangList(e.target.value));
+
+  // JSON Backup / Restore
+  $('exportJsonBtn').addEventListener('click', () => {
+    const data = JSON.stringify({ crosshair: state, settings }, null, 2);
+    const blob = new Blob([data], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'roblox-crosshair-backup.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Backup JSON exported');
+  });
+
+  $('importJsonInput').addEventListener('change', e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(reader.result);
+        if (parsed.crosshair) state = { ...defaultCrosshair, ...parsed.crosshair };
+        if (parsed.settings) settings = { ...defaultSettings, ...parsed.settings, lang: 'en' };
+        applyTheme(settings.theme);
+        applyLang('en');
+        syncUI(); saveCrosshair(); saveSettings();
+        showToast('Backup restored!');
+      } catch (err) { showToast('Invalid JSON file'); }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  });
+
+  $('resetAllBtn').addEventListener('click', () => {
+    state = { ...defaultCrosshair };
+    settings = { ...defaultSettings };
+    localStorage.removeItem(CROSSHAIR_KEY);
+    localStorage.removeItem(SETTINGS_KEY);
+    applyTheme(settings.theme);
+    applyLang('en');
+    syncUI();
+    showToast('All data reset');
+  });
+
+  // Boot
+  let booted = false;
+  function bootApp() {
+    if (booted) return;
+    booted = true;
+    resizeCanvas();
+    applyTheme(settings.theme);
+    applyLang('en');
+    syncUI();
+    renderPresets();
+    requestAnimationFrame(animate);
+  }
+  window.addEventListener('DOMContentLoaded', bootApp);
+  window.addEventListener('load', bootApp);
+  setTimeout(bootApp, 60);
+})();
+</script>
+
+</body></html>
